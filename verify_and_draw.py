@@ -1,4 +1,4 @@
-"""验证全部数据并开奖"""
+"""验证全部数据并开奖（增强恢复逻辑）"""
 import csv
 import json
 import hashlib
@@ -73,24 +73,8 @@ def main():
     except FileNotFoundError:
         pass
 
-    # ===== 验证1：承诺正确性 =====
-    print("开始验证...")
-    for uid in range(1, N+1):
-        if uid in reveal:
-            s, r = reveal[uid]
-            expected_commit = hash_commitment(s, r, uid, TICKET_INFO).hex()
-            if expected_commit != commits.get(uid):
-                print(f"错误：参与者 {uid} 承诺验证失败！")
-                return
-            # 检查 s*G 与 poly_commits[uid][0] 是否相等
-            if s * G != poly_commits[uid][0]:
-                print(f"错误：参与者 {uid} 揭示的秘密与多项式承诺不符！")
-                return
-            print(f"参与者 {uid} 揭示验证通过")
-        else:
-            print(f"参与者 {uid} 未揭示（将尝试通过份额恢复）")
-
-    # ===== 验证2：所有加密份额的零知识证明 =====
+    # ===== 验证1：所有加密份额的零知识证明 =====
+    print("开始验证加密份额证明...")
     for f_uid, recipients in enc_shares.items():
         for t_uid, (A, B, proof) in recipients.items():
             receiver_pk = keys[t_uid]['pk']
@@ -105,30 +89,39 @@ def main():
                 return
     print("所有加密份额的零知识证明验证通过")
 
-    # ===== 恢复每个参与者的贡献点 s_i * G =====
-    contribs = {}  # uid -> Point
-    for uid in range(1, N+1):
+    # ===== 收集每个参与者的最终贡献 s_i * G =====
+    contribs = {}
+    for uid in range(1, N + 1):
+        # 尝试从揭示中直接获取
         if uid in reveal:
             s, r = reveal[uid]
-            contribs[uid] = s * G
-        else:
-            shares = decrypted.get(uid, {})  # {decryptor_uid: share}
-            valid_shares = {}
-            for dec_uid, share in shares.items():
-                # 验证 share == Σ (dec_uid^k) * C_k
-                sender_C = poly_commits[uid]
-                expected = INFINITY
-                for k, Ck in enumerate(sender_C):
-                    factor = pow(dec_uid, k, ORDER)
-                    expected = expected + factor * Ck
-                if share == expected:
-                    valid_shares[dec_uid] = share
-            if len(valid_shares) < T:
-                print(f"错误：参与者 {uid} 未揭示且有效份额不足 ({len(valid_shares)} < {T})，无法恢复！")
-                return
+            expected_commit = hash_commitment(s, r, uid, TICKET_INFO).hex()
+            if expected_commit == commits.get(uid) and (s * G) == poly_commits[uid][0]:
+                print(f"参与者 {uid} 揭示有效，直接使用贡献点")
+                contribs[uid] = s * G
+                continue
+            else:
+                print(f"参与者 {uid} 揭示无效，尝试通过份额恢复...")
+
+        # 未揭示或揭示无效，尝试份额恢复
+        shares = decrypted.get(uid, {})   # {decryptor_uid: share}
+        valid_shares = {}
+        for dec_uid, share in shares.items():
+            # 验证份额与多项式承诺一致
+            sender_C = poly_commits[uid]
+            expected = INFINITY
+            for k, Ck in enumerate(sender_C):
+                factor = pow(dec_uid, k, ORDER)
+                expected = expected + factor * Ck
+            if share == expected:
+                valid_shares[dec_uid] = share
+        if len(valid_shares) >= T:
             contrib = interpolate_point(valid_shares, set(valid_shares.keys()))
             contribs[uid] = contrib
             print(f"参与者 {uid} 贡献点通过 {len(valid_shares)} 个份额重构成功")
+        else:
+            print(f"错误：参与者 {uid} 无法恢复（揭示无效且有效份额 {len(valid_shares)} < {T}）")
+            return
 
     # ===== 生成随机种子 =====
     h = hashlib.sha256()
@@ -145,14 +138,12 @@ def main():
     winner_name = users[winner_index]
     print(f"中奖者: {winner_name} (uid: {winner_index})")
 
-    # ===== 输出最终可验证报告 =====
+    # ===== 输出验证报告 =====
     print("\n===== 验证报告 =====")
-    print("1. 所有承诺与揭示匹配")
-    print("2. 所有加密份额零知识证明有效")
-    print("3. 解密份额与多项式承诺一致")
-    print("4. 缺失秘密已通过 PVSS 成功重构")
-    print("5. 最终种子可被任何第三方独立重算")
-    print(f"6. 中奖结果：{winner_name}")
+    print("1. 所有加密份额零知识证明有效")
+    print("2. 承诺验证失败或未揭示的参与者已通过 PVSS 恢复贡献")
+    print("3. 最终随机种子由全体参与者真实秘密共同决定")
+    print(f"4. 中奖结果：{winner_name}")
 
 if __name__ == '__main__':
     main()
