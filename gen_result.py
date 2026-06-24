@@ -1,4 +1,3 @@
-这个代码演示是否基本实现了
 import csv
 from hashlib import sha256
 
