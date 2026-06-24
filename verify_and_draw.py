@@ -1,6 +1,7 @@
 """验证全部数据并开奖"""
 import csv
 import json
+import hashlib
 from common import (
     G, ORDER, INFINITY,
     point_to_hex, point_from_hex,
@@ -9,6 +10,7 @@ from common import (
 )
 
 TICKET_INFO = "lottery_round_1"
+T = 3   # 门限值，必须与 gen_tickets.py 中一致
 
 def main():
     # 读取所有缓存
@@ -57,6 +59,7 @@ def main():
     except FileNotFoundError:
         pass  # 没有揭示则 reveal 为空
 
+    # 读取解密份额：decrypted[sender_uid][decryptor_uid] = Point
     decrypted = {}
     try:
         with open('cache/decrypted_shares.csv', 'r', encoding='utf-8') as f:
@@ -109,12 +112,7 @@ def main():
             s, r = reveal[uid]
             contribs[uid] = s * G
         else:
-            # 通过解密份额重构
-            if uid in decrypted:
-                shares = decrypted[uid]  # {解密者uid: share}
-            else:
-                shares = {}
-            # 过滤有效份额（与多项式承诺一致）
+            shares = decrypted.get(uid, {})  # {decryptor_uid: share}
             valid_shares = {}
             for dec_uid, share in shares.items():
                 # 验证 share == Σ (dec_uid^k) * C_k
@@ -125,15 +123,14 @@ def main():
                     expected = expected + factor * Ck
                 if share == expected:
                     valid_shares[dec_uid] = share
-            if len(valid_shares) < 3:  # 门限 t=3
-                print(f"错误：参与者 {uid} 未揭示且有效份额不足 {len(valid_shares)}，无法恢复！")
+            if len(valid_shares) < T:
+                print(f"错误：参与者 {uid} 未揭示且有效份额不足 ({len(valid_shares)} < {T})，无法恢复！")
                 return
             contrib = interpolate_point(valid_shares, set(valid_shares.keys()))
             contribs[uid] = contrib
             print(f"参与者 {uid} 贡献点通过 {len(valid_shares)} 个份额重构成功")
 
     # ===== 生成随机种子 =====
-    import hashlib
     h = hashlib.sha256()
     for uid in sorted(contribs.keys()):
         pt = contribs[uid]
